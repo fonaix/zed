@@ -14,7 +14,7 @@ doctest = false
 
 [features]
 default = ["wayland", "x11"]
-test-support = ["gpui/test-support"]
+test-support = ["gpui/test-support", "gpui_wgpu?/test-support", "dep:image"]
 wayland = [
     "dep:accesskit_unix",
     "gpui_wgpu",
@@ -59,6 +59,7 @@ anyhow.workspace = true
 bytemuck.workspace = true
 futures.workspace = true
 gpui.workspace = true
+image = { workspace = true, optional = true }
 gpui_util.workspace = true
 gpui_wgpu = { workspace = true, optional = true, features = ["font-kit"] }
 http_client.workspace = true
@@ -130,6 +131,8 @@ xim = { git = "https://github.com/zed-industries/xim-rs.git", rev = "16f35a2c881
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+gpui_wgpu = { workspace = true, features = ["test-support"] }
+image.workspace = true
 
 [package.metadata.cargo-shear]
 ignored = ["scap"]
