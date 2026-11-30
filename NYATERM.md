@@ -1,5 +1,51 @@
 # NyaTerm fork notes
 
+## Retire Metal links after native callback dispatch (2026-11-30)
+
+NyaTerm #1252's latest crash ends in QuartzCore
+`MetalLinkItem::needs_update_link` / `DisplayLink::dispatch_items`. Closing a
+window from GPUI's render/effect cycle can invalidate its CAMetalDisplayLink
+while QuartzCore is still dispatching it. GPUI's `window.defer` does not leave
+that native callback. This matches the reproduction in
+https://github.com/MurkyTheMurloc/gpui-fast/pull/13; it does not establish a fix
+for the separate display-reconfiguration races in zed-industries/zed#66980.
+
+Track nested delegate updates per thread. Pause and detach retired delegates,
+retain their links, and invalidate on the main run loop outside all updates.
+Retry if a nested native loop fires early. Drain retired links before deferred
+work regardless of timer order. Outside an update, destruction stays immediate.
+Defer complete synchronous draws/restarts during an update: pausing alone does
+not permit CAMetalLayer::nextDrawable. Keep the renderer's attached restriction
+until stopping outside the update. Closing permanently stops frame delivery;
+callbacks must not restore themselves or restart a closed window.
+
+Validation so far: rustfmt on touched files and `git diff --check` pass.
+The Linux Apple-target check stopped at the missing `shaders.metallib` generated
+by the host-gated Apple build script; it is not a native build or runtime result.
+Native lifecycle validation is supplied separately and must pass on macOS.
+
+The harness-free `metal_display_link_lifecycle` fixture opens visible windows,
+requires observed Metal delegate callbacks, and repeats render/effect deferral,
+on-next-frame self-close, cross-window close, reentrant synchronous draw followed
+by close, and outside-callback close 100 times each. It checks native view release,
+one invalidation per source, no invalidation during updates, no pending retired
+links, and no late callbacks/restarts. Unsupported/headless runs fail explicitly.
+The dedicated workflow runs Apple compilation, the nested/unwind guard test,
+this fixture and the existing accessibility/KVO fixture on Intel and ARM macOS.
+The hidden-window accessibility fixture remains separate evidence only.
+
+## Correct the initial #1252 patch (2026-11-30)
+
+Revision 2d9ebf2051 moved frame-source teardown ahead of `renderer.destroy`,
+but the Metal renderer's `destroy` is empty. That change did not establish a
+fix for the reported QuartzCore crash. Restore the previous order and the
+20-iteration accessibility fixture: its hidden windows never start a Metal
+display link, so increasing its iterations did not test this failure.
+
+The earlier Linux `cargo check -p gpui_macos -p gpui_apple --tests` excluded
+the Apple implementations through crate-level cfg. It is not native validation.
+Correction validation: `git diff --check`; no macOS runtime result is claimed.
+
 ## Native child activity on Windows (2026-11-29)
 
 Observe keyboard, text, pointer and wheel messages destined for a registered
