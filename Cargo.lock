@@ -7523,6 +7523,7 @@ dependencies = [
  "resvg",
  "scheduler",
  "schemars 1.0.4",
+ "scopeguard",
  "seahash",
  "serde",
  "serde_json",

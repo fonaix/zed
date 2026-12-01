@@ -282,6 +282,7 @@ publish = false
 edition = "2024"
 
 [workspace.dependencies]
+scopeguard = "1.2"
 
 #
 # Workspace member crates
