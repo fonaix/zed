@@ -35,6 +35,8 @@ Validation with Rust 1.99.1 on Linux:
   runtime shader source, without placeholders or tracked build-script changes.
 - Windows GNU x64 `cargo check -p gpui_windows --tests --features test-support --target x86_64-pc-windows-gnu`: passed.
 
+`script/clippy -p gpui -p gpui_linux -p gpui_wgpu` (release, all targets/features, deny warnings) and scoped Rust formatting also pass.
+
 Native macOS/Windows execution is not established by these cross checks.
 GitHub rejected dispatch of the native workflow with HTTP 422, "Actions has been
 disabled for this repository". Native lifecycle verification remains outstanding;
