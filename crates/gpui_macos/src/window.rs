@@ -950,6 +950,9 @@ impl MacWindowState {
     }
 
     fn start_display_link(&mut self) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         if !self
             .native_window()
             .occlusionState()
@@ -1552,6 +1555,9 @@ impl MacWindow {
 impl Drop for MacWindow {
     fn drop(&mut self) {
         let mut this = self.0.lock();
+        // Native close is queued below; callbacks must observe logical closure now.
+        this.closed.store(true, Ordering::Release);
+        this.request_frame_callback.take();
         this.pointer_lock.take();
         // The `GPUIView` (and with it this state) can outlive the GPUI window until AppKit
         // finishes closing it. Accessibility queries arriving in the meantime fall back to
@@ -3830,6 +3836,9 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
     if let Some(mut callback) = lock.request_frame_callback.take() {
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
@@ -3841,6 +3850,9 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
         });
 
         let mut lock = window_state.lock();
+        if lock.closed.load(Ordering::Acquire) {
+            return;
+        }
         lock.request_frame_callback = Some(callback);
         lock.renderer.set_presents_with_transaction(false);
         lock.start_display_link();
@@ -3853,6 +3865,9 @@ extern "C" fn step(view: *mut c_void) {
     let view = view as *mut AnyObject;
     let window_state = unsafe { get_window_state(&*view) };
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
         let signal = match &lock.frame_source {
@@ -3869,7 +3884,13 @@ extern "C" fn step(view: *mut c_void) {
             signal_source,
             ..Default::default()
         });
-        window_state.lock().request_frame_callback = Some(callback);
+        {
+            let mut lock = window_state.lock();
+            if lock.closed.load(Ordering::Acquire) {
+                return;
+            }
+            lock.request_frame_callback = Some(callback);
+        }
         native_views::check_pointer_after_frame(&window_state);
     }
 }
@@ -3877,6 +3898,9 @@ extern "C" fn step(view: *mut c_void) {
 fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
     let FrameSource::View(frames) = &lock.frame_source else {
         return;
     };
@@ -3891,7 +3915,13 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
     });
-    window_state.lock().request_frame_callback = Some(callback);
+    {
+        let mut lock = window_state.lock();
+        if lock.closed.load(Ordering::Acquire) {
+            return;
+        }
+        lock.request_frame_callback = Some(callback);
+    }
     frames.end_frame();
     native_views::check_pointer_after_frame(window_state);
 }
@@ -3903,6 +3933,9 @@ fn draw_after_input(this: &AnyObject) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
     let FrameSource::View(view_link) = &lock.frame_source else {
         return;
     };
@@ -3920,7 +3953,13 @@ fn draw_after_input(this: &AnyObject) {
         signal_source: FrameRequestSource::LocalSchedule,
         ..Default::default()
     });
-    window_state.lock().request_frame_callback = Some(callback);
+    {
+        let mut lock = window_state.lock();
+        if lock.closed.load(Ordering::Acquire) {
+            return;
+        }
+        lock.request_frame_callback = Some(callback);
+    }
     native_views::check_pointer_after_frame(&window_state);
 }
 

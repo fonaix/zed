@@ -1,5 +1,45 @@
 # NyaTerm fork notes
 
+## Sync upstream GPUI (2026-12-01)
+
+Rebase the NyaTerm patch series from fork
+`09a3ce8a5212100818d5685a7a8cf60c2a3e5643` onto
+`zed-industries/zed` main `9a1128236c49bf49e3e866be655f129838ab6e7c`.
+The original series is retained at `backup/nyaterm-20261201`.
+
+Upstream replaces CAMetalDisplayLink with CADisplayLink. The old Metal-specific
+retirement/deferred-work patches are superseded, not layered onto the new
+implementation; the historical entries below describe the old baseline.
+Preserve the independent logical-close guards so callbacks cannot restore a
+closed window's frame callback, restart it, or continue using native pointers.
+Migrate the visible lifecycle fixture to actual CADisplayLink observations,
+including nested-loop and cross-window closure, while retaining accessibility,
+KVO, native overlays/textures, native drag/clipboard, input activity and XIM patches.
+Move the Windows native-drag message to WM_USER + 0x100 to avoid the new upstream
+presentability notification. Retain upstream initialization for pointer locking,
+modal sessions and accessibility along with the fork fields.
+
+Use scopeguard for entity-borrow cleanup because std::mem::DropGuard requires
+Rust 1.100; NyaTerm remains compatible with Rust 1.99.1. A panic-unwind regression
+checks that the entity lease is returned. Adapt test-only collection imports to
+the upstream gpui_util split and Objective-C fixture allocation to typed Allocated.
+
+Validation with Rust 1.99.1 on Linux:
+
+- `cargo check -p gpui -p gpui_platform -p gpui_linux -p gpui_wgpu`: passed.
+- `cargo test -p gpui -p gpui_linux -p gpui_wgpu --lib --features gpui/test-support -- --test-threads=1`:
+  634 + 67 + 51 passed; two existing ignored tests.
+- Apple ARM64 `cargo check -p gpui_macos -p gpui_apple --tests --features gpui_macos/test-support,gpui_apple/runtime_shaders --target aarch64-apple-darwin`:
+  passed, including the migrated lifecycle/accessibility fixtures. The host-gated
+  build script was reproduced externally to generate its real cbindgen header and
+  runtime shader source, without placeholders or tracked build-script changes.
+- Windows GNU x64 `cargo check -p gpui_windows --tests --features test-support --target x86_64-pc-windows-gnu`: passed.
+
+Native macOS/Windows execution is not established by these cross checks.
+GitHub rejected dispatch of the native workflow with HTTP 422, "Actions has been
+disabled for this repository". Native lifecycle verification remains outstanding;
+this sync does not claim to resolve every reported macOS display crash.
+
 ## Retire Metal links after native callback dispatch (2026-11-30)
 
 NyaTerm #1252's latest crash ends in QuartzCore
