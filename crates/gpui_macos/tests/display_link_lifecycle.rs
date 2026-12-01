@@ -1,6 +1,6 @@
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    eprintln!("Metal lifecycle validation requires a visible macOS desktop");
+    eprintln!("Display-link lifecycle validation requires a visible macOS desktop");
     std::process::exit(77);
 }
 
@@ -15,13 +15,14 @@ mod native {
         App, AppContext, Application, AsyncApp, Bounds, Context, IntoElement, QuitMode, Render,
         Window, WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
     };
-    use gpui_apple::display_link::{MetalFrameSource, metal_update_in_progress, test_support};
+    use gpui_apple::display_link::test_support;
     use gpui_macos::MacPlatform;
     use objc2::{
         msg_send,
         rc::{Retained, Weak, autoreleasepool},
         runtime::AnyObject,
     };
+    use objc2_foundation::{NSDate, NSOperatingSystemVersion, NSProcessInfo, NSRunLoop};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::{
         cell::Cell,
@@ -36,6 +37,7 @@ mod native {
         OtherWindow,
         SynchronousOtherWindow,
         OutsideFrame,
+        NestedRunLoop,
     }
 
     struct Surface {
@@ -49,12 +51,12 @@ mod native {
             // Keep demanding frames so the test cannot accidentally pass via
             // synchronous window.draw() on an unshown/offscreen window.
             window.request_animation_frame();
-            if metal_update_in_progress() {
+            if test_support::in_callback() {
                 self.frames.set(self.frames.get() + 1);
                 if self.close_in_render.replace(false) {
                     let closed = self.closed_from_frame.clone();
                     window.defer(cx, move |window, _| {
-                        assert!(metal_update_in_progress());
+                        assert!(test_support::in_callback());
                         closed.set(true);
                         window.remove_window();
                     });
@@ -123,17 +125,23 @@ mod native {
         victim: Option<WindowHandle<Surface>>,
         redraw: Option<Weak<AnyObject>>,
         fired: Rc<Cell<bool>>,
+        nested_run_loop: bool,
     ) {
         window.on_next_frame(move |window, cx| {
-            if !metal_update_in_progress() {
-                close_on_frame(window, victim, redraw, fired);
+            if !test_support::in_callback() {
+                close_on_frame(window, victim, redraw, fired, nested_run_loop);
                 return;
             }
             fired.set(true);
+            if nested_run_loop {
+                NSRunLoop::currentRunLoop()
+                    .runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.003));
+                assert!(test_support::in_callback());
+            }
             if let Some(view) = redraw.and_then(|view| view.load()) {
                 // AppKit can request a synchronous layer draw while another
-                // window is updating. It must defer the whole draw, and the
-                // following close must prevent that work from restarting B.
+                // window is updating. Closing afterwards must prevent any
+                // queued frame work from restarting B.
                 let _: () =
                     unsafe { msg_send![&*view, displayLayer: std::ptr::null::<AnyObject>()] };
             }
@@ -164,8 +172,12 @@ mod native {
     }
 
     pub fn run() {
-        if !MetalFrameSource::is_available() {
-            eprintln!("CAMetalDisplayLink unavailable; validation requires macOS 14+");
+        if !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+            majorVersion: 14,
+            minorVersion: 0,
+            patchVersion: 0,
+        }) {
+            eprintln!("CADisplayLink unavailable; validation requires macOS 14+");
             std::process::exit(77);
         }
         let completed = Rc::new(Cell::new(false));
@@ -181,6 +193,7 @@ mod native {
                         CloseMode::OtherWindow,
                         CloseMode::SynchronousOtherWindow,
                         CloseMode::OutsideFrame,
+                        CloseMode::NestedRunLoop,
                     ] {
                         for _ in 0..100 {
                             let before = test_support::observation();
@@ -190,7 +203,7 @@ mod native {
                                 CloseMode::OtherWindow | CloseMode::SynchronousOtherWindow
                             )
                             .then(|| autoreleasepool(|_| cx.update(|cx| open(cx, true))));
-                            wait_until(cx, "real Metal frames", || {
+                            wait_until(cx, "real display-link frames", || {
                                 first.frames.get() > 0
                                     && second.as_ref().is_none_or(|w| w.frames.get() > 0)
                             })
@@ -198,13 +211,13 @@ mod native {
                             assert!(test_support::observation().callbacks > before.callbacks);
                             assert!(test_support::observation().created > before.created);
 
-                            let before_close = test_support::observation();
                             autoreleasepool(|_| {
                                 cx.update(|cx| match mode {
                                     CloseMode::RenderDefer => first.arm.set(true),
                                     CloseMode::NextFrame
                                     | CloseMode::OtherWindow
-                                    | CloseMode::SynchronousOtherWindow => {
+                                    | CloseMode::SynchronousOtherWindow
+                                    | CloseMode::NestedRunLoop => {
                                         first
                                             .handle
                                             .update(cx, |_, window, _| {
@@ -221,20 +234,17 @@ mod native {
                                                         })
                                                         .map(|w| w.view.clone()),
                                                     first.closed_from_frame.clone(),
+                                                    matches!(mode, CloseMode::NestedRunLoop),
                                                 )
                                             })
                                             .expect("schedule frame closure");
                                     }
                                     CloseMode::OutsideFrame => {
-                                        assert!(!metal_update_in_progress());
+                                        assert!(!test_support::in_callback());
                                         first
                                             .handle
                                             .update(cx, |_, window, _| window.remove_window())
-                                            .expect("close outside Metal update");
-                                        assert_eq!(
-                                            test_support::observation().pending_invalidations,
-                                            0
-                                        );
+                                            .expect("close outside display-link callback");
                                     }
                                 })
                             });
@@ -246,7 +256,7 @@ mod native {
                             if !matches!(mode, CloseMode::OutsideFrame) {
                                 assert!(
                                     first.closed_from_frame.get(),
-                                    "must close from a real Metal callback"
+                                    "must close from a real display-link callback"
                                 );
                             }
                             if second.is_some() {
@@ -263,19 +273,7 @@ mod native {
                                 })
                                 .await;
                             }
-                            wait_until(cx, "retired Metal links", || {
-                                test_support::observation().pending_invalidations == 0
-                            })
-                            .await;
                             let after_close = test_support::observation();
-                            if !matches!(mode, CloseMode::OutsideFrame) {
-                                assert!(
-                                    after_close.deferred_invalidations
-                                        > before_close.deferred_invalidations,
-                                    "frame closure must exercise deferred invalidation"
-                                );
-                            }
-                            assert_eq!(after_close.invalidated_during_update, 0);
                             assert_eq!(
                                 after_close.created - before.created,
                                 after_close.invalidated - before.invalidated,
@@ -294,7 +292,7 @@ mod native {
                                 "a closed window cannot restart a link"
                             );
                         }
-                        println!("Metal lifecycle: {mode:?}: 100 iterations passed");
+                        println!("Display-link lifecycle: {mode:?}: 100 iterations passed");
                     }
                     passed.set(true);
                     cx.update(|cx| cx.quit());
